@@ -1,6 +1,9 @@
 streamlit
 pandas
 numpy
-joblib
 scikit-learn
+joblib
 plotly
+matplotlib
+seaborn
+imbalanced-learn
