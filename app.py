@@ -12,6 +12,29 @@ import plotly.express as px
 import plotly.graph_objects as go
 import time 
 
+import time
+
+# 
+def auto_map_columns(df):
+    mapping = {}
+
+    for col in df.columns:
+        c = col.lower()
+
+        if "age" in c:
+            mapping[col] = "Age"
+        elif "income" in c or "salary" in c:
+            mapping[col] = "MonthlyIncome"
+        elif "overtime" in c:
+            mapping[col] = "OverTime"
+        elif "job" in c and "level" in c:
+            mapping[col] = "JobLevel"
+        elif "year" in c:
+            mapping[col] = "YearsAtCompany"
+
+    df = df.rename(columns=mapping)
+    return df
+
 # ============================================================
 # APPLE PREMIUM GLASSMORPHISM & 3D ANIMATION SYSTEM
 # ============================================================
@@ -507,95 +530,180 @@ elif page == "👤 Single Prediction":
 
         except Exception as e:
             st.error(f"Prediction Error: {e}")
-
 # ============================================================
-# 📁 BULK PREDICTION
+# 📁 BULK PREDICTION (FULLY FIXED FOR STRING MEDIAN ERROR)
 # ============================================================
 
 elif page == "📁 Bulk Prediction":
-    st.title("📁 Bulk CSV Prediction")
+    st.title("📁 Bulk Prediction System")
 
+    import pandas as pd
+    import numpy as np
+    from difflib import get_close_matches
+
+    # -----------------------------
+    # 🧠 ML Models aur Encoders load kar rahe hain
+    # -----------------------------
+    try:
+        model = joblib.load("attrition_model.pkl")
+        encoders = joblib.load("encoders.pkl")
+        feature_columns = joblib.load("feature_columns.pkl")
+    except FileNotFoundError as e:
+        # Agar pkl files folder me nahi hain, toh user ko saaf-saaf error dikhao aur app roko
+        st.error(f"🚨 Critical System Error: Required model components missing. Details: {e}")
+        st.info("💡 Solved Guide: Ensure 'attrition_model.pkl', 'encoders.pkl', and 'feature_columns.pkl' are placed inside your workspace folder root.")
+        st.stop()
+
+    # -----------------------------
+    # 🎯 User ke columns ko model ke columns se match karne ka jugaad
+    # -----------------------------
+    def map_columns(df_cols, required_cols):
+        mapped = {}
+        for col in required_cols:
+            # 60% se zyada spelling match hui toh auto-map kar dega (e.g., 'age' -> 'Age')
+            match = get_close_matches(col, df_cols, n=1, cutoff=0.6)
+            if match:
+                mapped[col] = match[0]
+        return mapped
+
+    # -----------------------------
+    # 🧹 Spaces hatane aur duplicate columns saaf karne ke liye
+    # -----------------------------
+    def preprocess(df):
+        df.columns = df.columns.str.strip() # Faltu ki spaces udao
+        df = df.loc[:, ~df.columns.duplicated()] # Agar duplicate columns hain toh single rakho
+        return df
+
+    # -----------------------------
+    # 🛠️ Missing data handler - Taaki string median wala error fir se na aaye
+    # -----------------------------
+    def fill_missing(df):
+        for col in df.columns:
+            # Pehle check karo ki column me text/string data hai ya nahi
+            if df[col].dtype == "object" or df[col].dtype.name == "string":
+                if not df[col].dropna().empty:
+                    df[col] = df[col].fillna(df[col].mode()[0]) # Sabse zyada repeat hone wala text bharo
+                else:
+                    df[col] = df[col].fillna("Unknown") # Kuch nahi mila toh Unknown daal do
+            else:
+                # Agar numeric column me galti se text hua, toh errors='coerce' use blank (NaN) bana dega
+                try:
+                    df[col] = pd.to_numeric(df[col], errors='coerce')
+                    df[col] = df[col].fillna(df[col].median()) # Baki bache blanks me median daal do
+                except:
+                    df[col] = df[col].fillna(0)  # Extreme case me safe side rehne ke liye 0 filler
+        return df
+
+    # -----------------------------
+    # 📁 File Upload Section
+    # -----------------------------
     file = st.file_uploader("Upload Employee CSV File", type=["csv"])
 
     if file is not None:
-        try:
-            df = pd.read_csv(file)
-            st.subheader("📊 Uploaded Data")
-            st.dataframe(df.head())
+        df = pd.read_csv(file)
 
-            df.columns = df.columns.str.strip()
+        # Upload hote hi user ko ek baar raw data ka preview dikhao
+        st.subheader("📊 Raw Data")
+        st.write(df.shape)
+        st.dataframe(df.head())
 
-            for col in df.columns:
+        # Data ki cleaning aur mapping shuru
+        df = preprocess(df)
+        mapping = map_columns(df.columns, feature_columns)
+
+        st.subheader("🧠 Smart Column Mapping")
+        st.write(mapping)
+
+        # Model ke hisab se columns ko line up karne ke liye empty DataFrame
+        aligned_df = pd.DataFrame()
+
+        for col in feature_columns:
+            if col in df.columns:
+                aligned_df[col] = df[col]
+            elif col in mapping:
+                aligned_df[col] = df[mapping[col]]
+            else:
+                aligned_df[col] = 0  # Agar koi column bilkul hi missing hai toh default 0 set karo
+
+        # Khali cells ko safely fill karo
+        aligned_df = fill_missing(aligned_df)
+
+        # -----------------------------
+        # 🔒 Categorical values ko numbers me encode kar rahe hain
+        # -----------------------------
+        for col in aligned_df.columns:
+            if aligned_df[col].dtype == "object":
+                aligned_df[col] = aligned_df[col].astype(str)
                 if col in encoders:
                     try:
-                        df[col] = encoders[col].transform(df[col].astype(str))
+                        aligned_df[col] = encoders[col].transform(aligned_df[col])
                     except:
-                        df[col] = 0
+                        # Agar koi nayi category milti hai jo encoder me nahi thi, toh fallback codes use karo
+                        aligned_df[col] = aligned_df[col].astype("category").cat.codes
+                else:
+                    aligned_df[col] = aligned_df[col].astype("category").cat.codes
 
-            for col in features:
-                if col not in df.columns:
-                    df[col] = 0
+        # -----------------------------
+        # ⚡ ML Engine predictions aur Blinking Alerts output
+        # -----------------------------
+        try:
+            preds = model.predict(aligned_df)
+            probs = model.predict_proba(aligned_df)[:, 1]
 
-            df_model_input = df[features]
+            # Final results ka dataframe ready karte hain
+            result_df = aligned_df.copy()
+            result_df["Attrition_Prediction"] = preds
+            result_df["Attrition_Probability"] = probs
+            
+            # Rate nikal rahe hain taaki pata chale kitne % log chorne wale hain
+            total_cases = len(result_df)
+            leave_cases = int(np.sum(preds == 1))
+            bulk_ratio = (leave_cases / total_cases) * 100 if total_cases > 0 else 0
 
-            pred = model.predict(df_model_input)
-            prob = model.predict_proba(df_model_input)[:, 1]
+            st.markdown("<br>", unsafe_allow_html=True)
+            st.subheader("🚨 Dynamic Status Monitor")
 
-            df["Prediction"] = pred
-            df["Probability"] = prob
-            df["Prediction"] = df["Prediction"].map({1: "Leave", 0: "Stay"})
-
-            st.subheader("📊 Prediction Results")
-            st.dataframe(df)
-
-            leave_count = len(df[df["Prediction"] == "Leave"])
-            stay_count = len(df[df["Prediction"] == "Stay"])
-
-            if leave_count > stay_count:
+            # Agar attrition rate 15% se zyada hai toh Blinking Red Alert chalao, nahi toh Green
+            if bulk_ratio >= 15.0:
                 st.markdown(f"""
                 <div class="red-alert">
-                    <h1>🚨 HIGH ATTRITION ALERT</h1>
-                    <h2>{leave_count} Employees At Risk</h2>
-                    <h3>Immediate HR Action Recommended</h3>
+                    <h1 style='margin:0px; font-size:32px; font-weight:700;'>🚨 BULK ATTENTION: RISK METRIC BREACHED</h1>
+                    <h2 style='margin:10px 0; font-size:42px; font-weight:800;'>{bulk_ratio:.2f}% High Risk Density</h2>
+                    <h3 style='margin:0px; font-weight:400;'>Total Records analyzed: {total_cases} | Flight Risk Detected: {leave_cases} Profiles</h3>
                 </div>
                 """, unsafe_allow_html=True)
             else:
                 st.markdown(f"""
                 <div class="green-alert">
-                    <h1>✅ WORKFORCE STABLE</h1>
-                    <h2>{stay_count} Employees Expected To Stay</h2>
-                    <h3>Healthy Employee Retention</h3>
+                    <h1 style='margin:0px; font-size:32px; font-weight:700;'>✅ BULK MATRIX STATUS: STABLE</h1>
+                    <h2 style='margin:10px 0; font-size:42px; font-weight:800;'>{100 - bulk_ratio:.2f}% Retentive Index</h2>
+                    <h3 style='margin:0px; font-weight:400;'>Workforce pool shows minimal operational flight vectors.</h3>
                 </div>
                 """, unsafe_allow_html=True)
 
-            st.markdown("---")
+            st.markdown("<br>", unsafe_allow_html=True)
 
-            col1, col2 = st.columns(2)
-            with col1:
-                fig1 = px.pie(df, names="Prediction", title="Employee Distribution", color_discrete_sequence=["#30d158", "#ff453a"])
-                fig1.update_layout(paper_bgcolor="rgba(0,0,0,0)", font_color="#f5f5f7")
-                st.plotly_chart(fig1, use_container_width=True)
+            # User ko table me 1/0 ke badle saf-saf 'Leave' ya 'Stay' dikhe colored emojis ke sath
+            result_df["Attrition_Prediction"] = result_df["Attrition_Prediction"].map({1: "Leave 🔴", 0: "Stay 🟢"})
 
-            with col2:
-                fig2 = px.histogram(df, x="Probability", nbins=20, title="Risk Distribution", color_discrete_sequence=["#0a84ff"])
-                fig2.update_layout(paper_bgcolor="rgba(0,0,0,0)", font_color="#f5f5f7")
-                st.plotly_chart(fig2, use_container_width=True)
+            st.subheader("🎯 Prediction Results Table")
+            st.dataframe(result_df)
 
-            st.subheader("🚨 Top 10 High Risk Employees")
-            top_risk = df.sort_values(by="Probability", ascending=False).head(10)
-            st.dataframe(top_risk)
-
-            csv = df.to_csv(index=False).encode("utf-8")
+            # Final download button user ke liye
+            csv = result_df.to_csv(index=False).encode("utf-8")
             st.markdown("<br>", unsafe_allow_html=True)
             st.download_button(
-                "⬇️ Download Results",
+                "⬇ Download Results CSV",
                 csv,
-                "attrition_predictions.csv",
+                "bulk_predictions.csv",
                 "text/csv"
             )
-        except Exception as e:
-            st.error(f"Bulk Prediction Error: {e}")
 
+            st.success("Bulk Prediction Completed Successfully 🚀")
+            
+        except Exception as pred_err:
+            # Pure block me kahin bhi crash ho toh ye safe wrapper crash hone se bachayega
+            st.error(f"Pipeline Execution Failed: {pred_err}")
 # ============================================================
 # ℹ️ ABOUT PROJECT (EXACT CONTENT + FLUID NEON LAYER MATRIX)
 # ============================================================
